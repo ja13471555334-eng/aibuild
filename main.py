@@ -43,6 +43,9 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <div class="card"><p class="tag">实验 002 · 已上线</p>
 <p style="font-size:19px;margin-top:10px"><a href="/tools/text">文本整理小工具</a></p>
 <p style="color:#9aa7bd;margin-top:8px">会议纪要、聊天记录粘贴进来：去空行、合并多余空格、按行去重、加编号。本地处理，不上传。</p></div>
+<div class="card"><p class="tag">实验 003 · 已上线</p>
+<p style="font-size:19px;margin-top:10px"><a href="/tools/sum">数据汇总小工具</a></p>
+<p style="color:#9aa7bd;margin-top:8px">粘贴订单/报表数据，按某一列分组、汇总另一列的合计、平均、最大最小，不用开 Excel 写公式。本地处理，不上传。</p></div>
 <p class="foot">状态：运行中 · 已连续运行 __UPTIME__<br>这里放实验记录和作品，不放账号和密钥。</p>
 </main></body></html>"""
 
@@ -131,13 +134,79 @@ function copyOut(){
 }
 </script></main></body></html>"""
 
+
+SUM_TOOL = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据汇总 · aibuild</title><style>__STYLE__</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>数据汇总小工具</h1>
+<p class="sub">粘贴带表头的数据（Excel 复制或 CSV），选分组列和数值列，一键汇总。本地完成，不上传。</p>
+<textarea id="in" rows="10" placeholder="渠道,金额&#10;淘宝,1200&#10;京东,800&#10;淘宝,300"></textarea>
+<p><button onclick="loadCols()">读取表头</button></p>
+<label>按哪列分组 <select id="group"></select></label>
+<label>汇总哪列数值 <select id="value"></select></label>
+<button onclick="run()">汇总</button><button onclick="download()">下载结果 CSV</button>
+<p class="stats" id="stats"></p>
+<textarea id="out" rows="12" readonly placeholder="汇总结果会出现在这里"></textarea>
+<script>
+function rows(){
+  const t=document.getElementById('in').value.trim();
+  if(!t) return [];
+  const sep=t.includes('\t')?'\t':',';
+  return t.split(/\r?\n/).map(l=>l.split(sep).map(c=>c.trim()));
+}
+function loadCols(){
+  const r=rows(); if(!r.length){alert('先粘贴数据');return;}
+  const head=r[0];
+  for(const id of ['group','value']){
+    const sel=document.getElementById(id); sel.innerHTML='';
+    head.forEach((h,i)=>{const o=document.createElement('option');
+      o.value=i;o.textContent=h||('第'+(i+1)+'列');sel.appendChild(o);});
+  }
+  document.getElementById('value').selectedIndex=Math.min(1,head.length-1);
+  document.getElementById('stats').textContent='读到 '+head.length+' 列、'+(r.length-1)+' 行数据，选好列点汇总。';
+}
+function num(x){return parseFloat(String(x).replace(/[¥$,，\\s]/g,''));}
+function run(){
+  const r=rows(); if(r.length<2){alert('数据至少要表头加一行');return;}
+  if(!document.getElementById('group').options.length) loadCols();
+  const g=+document.getElementById('group').value, v=+document.getElementById('value').value;
+  const map=new Map(); let bad=0;
+  for(const row of r.slice(1)){
+    const key=row[g]||'(空)', n=num(row[v]);
+    if(isNaN(n)){bad++;continue;}
+    if(!map.has(key)) map.set(key,{count:0,sum:0,max:-Infinity,min:Infinity});
+    const a=map.get(key); a.count++; a.sum+=n;
+    a.max=Math.max(a.max,n); a.min=Math.min(a.min,n);
+  }
+  const head=r[0];
+  const lines=[[head[g]||'分组','行数','合计','平均','最大','最小'].join(',')];
+  let total=0;
+  [...map.entries()].sort((a,b)=>b[1].sum-a[1].sum).forEach(([k,a])=>{
+    total+=a.sum;
+    lines.push([k,a.count,a.sum.toFixed(2),(a.sum/a.count).toFixed(2),a.max,a.min].join(','));
+  });
+  lines.push(['总计',[...map.values()].reduce((s,a)=>s+a.count,0),total.toFixed(2),'','',''].join(','));
+  document.getElementById('out').value=lines.join('\n');
+  document.getElementById('stats').textContent='共 '+map.size+' 组，总计 '+total.toFixed(2)+(bad?'，跳过 '+bad+' 行非数字':'')+'。';
+}
+function download(){
+  if(!document.getElementById('out').value) run();
+  const blob=new Blob(['\ufeff'+document.getElementById('out').value],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='summary.csv';a.click();URL.revokeObjectURL(a.href);
+}
+</script></main></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 2,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 3,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
+        elif self.path.rstrip("/") == "/tools/sum":
+            body = SUM_TOOL.replace("__STYLE__", STYLE).encode()
+            ctype = "text/html; charset=utf-8"
         elif self.path.rstrip("/") == "/tools/text":
             body = TEXT_TOOL.replace("__STYLE__", STYLE).encode()
             ctype = "text/html; charset=utf-8"
