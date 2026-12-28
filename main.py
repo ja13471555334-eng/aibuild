@@ -3,7 +3,8 @@ Wispbyte 免费服务器（512MB / 1GB，Python 3.14），GitHub 推送自动部
 端口读取 SERVER_PORT / PORT 环境变量，默认 9476。
 工具页的清洗在浏览器本地完成，数据不上传服务器。
 """
-import json, os, time, urllib.request, urllib.error
+import json, os, re, threading, time, urllib.request, urllib.error
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 START = time.time()
@@ -37,6 +38,9 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>aibuild · AI 工作流实验站</title><style>__STYLE__</style></head>
 <body><main><h1>aibuild</h1><p class="sub">AI 工作流实验站 · 第一台免费服务器上的第一个应用</p>
 <div class="card"><p class="tag">今天只做一个实验</p><p style="font-size:19px;margin-top:10px">__EXP__</p></div>
+<div class="card"><p class="tag">长期项目 · 数据积累中</p>
+<p style="font-size:19px;margin-top:10px"><a href="/jobs">AI 岗位行情库</a></p>
+<p style="color:#9aa7bd;margin-top:8px">服务器每天自动采集 AI 相关岗位，攒趋势、技能词频和薪资分布，为换工作做真数据参考。数据来源 Remote OK、Arbeitnow 公开接口。</p></div>
 <div class="card"><p class="tag">AI 工具 · 主打</p>
 <p style="font-size:19px;margin-top:10px"><a href="/ai">纪要变待办 · 报表解读</a></p>
 <p style="color:#9aa7bd;margin-top:8px">粘贴会议纪要，AI 提取待办（谁、做什么、什么时候）；粘贴报表数据，AI 解读趋势和异常。由免费大模型驱动。</p></div>
@@ -263,13 +267,124 @@ def call_ai(mode, text):
             last = str(e)[:200]
     return {"ok": False, "error": "免费模型暂时不可用：" + last}
 
+
+# ---------- AI 岗位行情库 ----------
+JOBS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs.json")
+AI_WORDS = ["ai", "machine learning", "llm", "data scientist", "data analyst",
+            "prompt", "agent", "nlp", "deep learning", "ml engineer", "genai"]
+SKILLS = ["python", "sql", "llm", "rag", "agent", "prompt", "pytorch", "tensorflow",
+          "langchain", "openai", "excel", "tableau", "power bi", "spark", "docker",
+          "kubernetes", "aws", "azure", "gcp", "api", "automation", "nlp", "computer vision"]
+
+def load_jobs():
+    try:
+        with open(JOBS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"jobs": {}, "last_run": None, "runs": 0}
+
+def save_jobs(db):
+    tmp = JOBS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False)
+    os.replace(tmp, JOBS_FILE)
+
+def fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "aibuild-jobs/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+def is_ai(text):
+    t = " " + text.lower() + " "
+    return any(w in t for w in AI_WORDS)
+
+def collect_jobs():
+    db = load_jobs()
+    added = 0
+    try:
+        for j in fetch_json("https://remoteok.com/api")[1:]:
+            title = j.get("position", "")
+            tags = " ".join(j.get("tags") or [])
+            if not is_ai(title + " " + tags):
+                continue
+            key = "remoteok-" + str(j.get("id"))
+            if key not in db["jobs"]:
+                db["jobs"][key] = {"title": title, "company": j.get("company", ""),
+                    "tags": j.get("tags") or [], "salary_min": j.get("salary_min") or 0,
+                    "salary_max": j.get("salary_max") or 0, "url": j.get("url", ""),
+                    "source": "Remote OK", "first_seen": time.strftime("%Y-%m-%d")}
+                added += 1
+    except Exception as e:
+        print("remoteok collect failed:", e, flush=True)
+    try:
+        for j in fetch_json("https://www.arbeitnow.com/api/job-board-api").get("data", []):
+            title = j.get("title", "")
+            tags = " ".join(j.get("tags") or [])
+            if not is_ai(title + " " + tags):
+                continue
+            key = "arbeitnow-" + str(j.get("slug"))
+            if key not in db["jobs"]:
+                db["jobs"][key] = {"title": title, "company": j.get("company_name", ""),
+                    "tags": j.get("tags") or [], "salary_min": 0, "salary_max": 0,
+                    "url": j.get("url", ""), "source": "Arbeitnow",
+                    "first_seen": time.strftime("%Y-%m-%d")}
+                added += 1
+    except Exception as e:
+        print("arbeitnow collect failed:", e, flush=True)
+    db["last_run"] = time.strftime("%Y-%m-%d %H:%M")
+    db["runs"] = db.get("runs", 0) + 1
+    save_jobs(db)
+    print(f"jobs collected: +{added}, total {len(db['jobs'])}", flush=True)
+    return added
+
+def collector_loop():
+    while True:
+        try:
+            collect_jobs()
+        except Exception as e:
+            print("collect error:", e, flush=True)
+        time.sleep(6 * 3600)
+
+def jobs_page():
+    db = load_jobs()
+    jobs = list(db["jobs"].values())
+    skill_count = Counter()
+    for j in jobs:
+        text = (j["title"] + " " + " ".join(j["tags"])).lower()
+        for sk in SKILLS:
+            if sk in text:
+                skill_count[sk] += 1
+    by_day = Counter(j["first_seen"] for j in jobs)
+    salaries = [j["salary_max"] for j in jobs if j.get("salary_max")]
+    avg_sal = f"${sum(salaries)//len(salaries):,}" if salaries else "暂无"
+    top_skills = "".join(f"<p>{k} · {v} 个岗位</p>" for k, v in skill_count.most_common(10)) or "<p>暂无</p>"
+    days = "".join(f"<p>{d} · 新增 {by_day[d]} 个</p>" for d in sorted(by_day)[-14:]) or "<p>暂无</p>"
+    recent = "".join(
+        f'<p><a href="{j["url"]}">{j["title"]}</a> · {j["company"]} · {j["source"]}</p>'
+        for j in sorted(jobs, key=lambda x: x["first_seen"], reverse=True)[:15]) or "<p>暂无</p>"
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 岗位行情库 · aibuild</title><style>{STYLE}</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>AI 岗位行情库</h1>
+<p class="sub">服务器每 6 小时自动采集一次 AI 相关岗位，数据越攒越有参考价值。来源：<a href="https://remoteok.com">Remote OK</a>、Arbeitnow 公开接口。</p>
+<div class="card"><p class="tag">总览</p>
+<p style="font-size:19px;margin-top:10px">已积累 {len(jobs)} 个 AI 岗位</p>
+<p style="color:#9aa7bd;margin-top:8px">采集 {db.get('runs',0)} 次 · 最近采集 {db.get('last_run') or '暂无'} · 有薪资岗位的平均上限 {avg_sal}/年</p></div>
+<div class="card"><p class="tag">技能词频 Top 10</p><div style="margin-top:10px;line-height:1.9">{top_skills}</div></div>
+<div class="card"><p class="tag">每日新增</p><div style="margin-top:10px;line-height:1.9">{days}</div></div>
+<div class="card"><p class="tag">最近岗位</p><div style="margin-top:10px;line-height:1.9">{recent}</div></div>
+</main></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 4,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 5,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
+        elif self.path.rstrip("/") == "/jobs":
+            body = jobs_page().encode()
+            ctype = "text/html; charset=utf-8"
         elif self.path.rstrip("/") == "/ai":
             body = AI_PAGE.replace("__STYLE__", STYLE).encode()
             ctype = "text/html; charset=utf-8"
@@ -313,5 +428,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ.get("SERVER_PORT") or os.environ.get("PORT") or 9476)
+    threading.Thread(target=collector_loop, daemon=True).start()
     print(f"aibuild listening on 0.0.0.0:{port}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
