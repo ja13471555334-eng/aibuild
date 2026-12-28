@@ -1,0 +1,118 @@
+"""aibuild AI 工作流实验站 v1 — 零依赖，只用 Python 标准库。
+Wispbyte 免费服务器（512MB / 1GB，Python 3.14），GitHub 推送自动部署。
+端口读取 SERVER_PORT / PORT 环境变量，默认 9476。
+工具页的清洗在浏览器本地完成，数据不上传服务器。
+"""
+import json, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+START = time.time()
+EXPERIMENTS = [
+    "把一个每周重复的报表步骤，交给 AI 先做草稿",
+    "用免费额度调一次大模型，把结果记下来",
+    "把一段会议纪要变成待办清单",
+    "让 AI 对比两个方案，写清各自代价",
+    "做一个小脚本，自动整理一份表格",
+    "把今天学到的一个 AI 概念，写成三句话",
+    "复盘：这周哪个实验最值得继续？",
+]
+
+def today_experiment():
+    return EXPERIMENTS[int(time.time() // 86400) % len(EXPERIMENTS)]
+
+STYLE = """body{font-family:system-ui,sans-serif;margin:0;background:#0f1420;color:#e8ecf4}
+main{max-width:640px;margin:0 auto;padding:40px 24px}
+h1{font-size:28px;margin:0 0 8px}.sub{color:#9aa7bd;margin:0 0 28px}
+.card{background:#1a2233;border:1px solid #2a3550;border-radius:16px;padding:20px;margin-bottom:16px}
+.card p{margin:0;line-height:1.7}.tag{color:#7dd3a8;font-size:13px;letter-spacing:.1em}
+.foot{color:#67748c;font-size:13px;margin-top:24px;line-height:1.7}
+a{color:#7dd3a8}textarea{width:100%;box-sizing:border-box;background:#0f1420;color:#e8ecf4;
+border:1px solid #2a3550;border-radius:12px;padding:12px;font-family:monospace;font-size:13px}
+button{background:#7dd3a8;color:#0f1420;border:0;border-radius:10px;padding:10px 18px;
+font-size:15px;cursor:pointer;margin:12px 8px 0 0}label{display:block;margin:10px 0;color:#c6cfdf}
+.stats{color:#9aa7bd;margin-top:14px;line-height:1.7}"""
+
+HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>aibuild · AI 工作流实验站</title><style>__STYLE__</style></head>
+<body><main><h1>aibuild</h1><p class="sub">AI 工作流实验站 · 第一台免费服务器上的第一个应用</p>
+<div class="card"><p class="tag">今天只做一个实验</p><p style="font-size:19px;margin-top:10px">__EXP__</p></div>
+<div class="card"><p class="tag">实验 001 · 已上线</p>
+<p style="font-size:19px;margin-top:10px"><a href="/tools/csv">表格清洗小工具</a></p>
+<p style="color:#9aa7bd;margin-top:8px">粘贴表格，去空格、去空行、去重复行，导出干净 CSV。数据只在你浏览器里处理，不上传。</p></div>
+<p class="foot">状态：运行中 · 已连续运行 __UPTIME__<br>这里放实验记录和作品，不放账号和密钥。</p>
+</main></body></html>"""
+
+CSV_TOOL = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>表格清洗 · aibuild</title><style>__STYLE__</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>表格清洗小工具</h1>
+<p class="sub">从 Excel / 表格里复制粘贴进来，或直接粘贴 CSV。清洗在本地完成，不上传。</p>
+<textarea id="in" rows="12" placeholder="姓名,城市&#10; 张三 , 上海 &#10;张三,上海&#10;&#10;李四,北京"></textarea>
+<label><input type="checkbox" id="trim" checked> 去掉每格首尾空格</label>
+<label><input type="checkbox" id="empty" checked> 去掉空行</label>
+<label><input type="checkbox" id="dedupe" checked> 去掉重复行（保留第一次出现）</label>
+<button onclick="clean()">清洗</button><button onclick="download()">下载 CSV</button>
+<p class="stats" id="stats"></p>
+<textarea id="out" rows="12" readonly placeholder="清洗结果会出现在这里"></textarea>
+<script>
+function parse(text){
+  const sep = text.includes('\\t') ? '\\t' : ',';
+  return text.split(/\\r?\\n/).map(l => l.split(sep));
+}
+function clean(){
+  const rows = parse(document.getElementById('in').value);
+  const before = rows.length;
+  let out = rows;
+  if(document.getElementById('trim').checked)
+    out = out.map(r => r.map(c => c.trim()));
+  if(document.getElementById('empty').checked)
+    out = out.filter(r => r.some(c => c !== ''));
+  if(document.getElementById('dedupe').checked){
+    const seen = new Set();
+    out = out.filter(r => { const k = r.join('\\u0001');
+      if(seen.has(k)) return false; seen.add(k); return true; });
+  }
+  document.getElementById('out').value =
+    out.map(r => r.map(c => /[",\\n]/.test(c) ? '"' + c.replace(/"/g,'""') + '"' : c).join(',')).join('\\n');
+  document.getElementById('stats').textContent =
+    '原来 ' + before + ' 行 → 清洗后 ' + out.length + ' 行，去掉 ' + (before - out.length) + ' 行。';
+}
+function download(){
+  const v = document.getElementById('out').value;
+  if(!v){ clean(); }
+  const blob = new Blob(['\\ufeff' + document.getElementById('out').value], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'cleaned.csv'; a.click();
+  URL.revokeObjectURL(a.href);
+}
+</script></main></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        up = int(time.time() - START)
+        if self.path == "/health":
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 1,
+                               "uptime_seconds": up}).encode()
+            ctype = "application/json"
+        elif self.path.rstrip("/") == "/tools/csv":
+            body = CSV_TOOL.replace("__STYLE__", STYLE).encode()
+            ctype = "text/html; charset=utf-8"
+        else:
+            h, m = up // 3600, (up % 3600) // 60
+            body = (HOME.replace("__STYLE__", STYLE)
+                    .replace("__EXP__", today_experiment())
+                    .replace("__UPTIME__", f"{h} 小时 {m} 分钟" if h else f"{m} 分钟")).encode()
+            ctype = "text/html; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+
+if __name__ == "__main__":
+    port = int(os.environ.get("SERVER_PORT") or os.environ.get("PORT") or 9476)
+    print(f"aibuild listening on 0.0.0.0:{port}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
