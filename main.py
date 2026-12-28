@@ -40,6 +40,9 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <div class="card"><p class="tag">实验 001 · 已上线</p>
 <p style="font-size:19px;margin-top:10px"><a href="/tools/csv">表格清洗小工具</a></p>
 <p style="color:#9aa7bd;margin-top:8px">粘贴表格，去空格、去空行、去重复行，导出干净 CSV。数据只在你浏览器里处理，不上传。</p></div>
+<div class="card"><p class="tag">实验 002 · 已上线</p>
+<p style="font-size:19px;margin-top:10px"><a href="/tools/text">文本整理小工具</a></p>
+<p style="color:#9aa7bd;margin-top:8px">会议纪要、聊天记录粘贴进来：去空行、合并多余空格、按行去重、加编号。本地处理，不上传。</p></div>
 <p class="foot">状态：运行中 · 已连续运行 __UPTIME__<br>这里放实验记录和作品，不放账号和密钥。</p>
 </main></body></html>"""
 
@@ -88,13 +91,56 @@ function download(){
 }
 </script></main></body></html>"""
 
+
+TEXT_TOOL = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文本整理 · aibuild</title><style>__STYLE__</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>文本整理小工具</h1>
+<p class="sub">粘贴会议纪要、聊天记录或名单，整理成干净的逐行文本。本地完成，不上传。</p>
+<textarea id="in" rows="12" placeholder="粘贴文本，一行一条"></textarea>
+<label><input type="checkbox" id="empty" checked> 去掉空行</label>
+<label><input type="checkbox" id="spaces" checked> 合并多余空格、去首尾空格</label>
+<label><input type="checkbox" id="dedupe"> 按行去重</label>
+<label><input type="checkbox" id="number"> 加编号 1. 2. 3.</label>
+<button onclick="clean()">整理</button><button onclick="copyOut()">复制结果</button>
+<p class="stats" id="stats"></p>
+<textarea id="out" rows="12" readonly placeholder="整理结果会出现在这里"></textarea>
+<script>
+function clean(){
+  let lines = document.getElementById('in').value.split(/\r?\n/);
+  const before = lines.length;
+  if(document.getElementById('spaces').checked)
+    lines = lines.map(l => l.replace(/[ \t\u3000]+/g,' ').trim());
+  if(document.getElementById('empty').checked)
+    lines = lines.filter(l => l !== '');
+  if(document.getElementById('dedupe').checked){
+    const seen=new Set();
+    lines = lines.filter(l => seen.has(l) ? false : (seen.add(l), true));
+  }
+  if(document.getElementById('number').checked)
+    lines = lines.map((l,i) => (i+1) + '. ' + l);
+  document.getElementById('out').value = lines.join('\n');
+  document.getElementById('stats').textContent =
+    '原来 ' + before + ' 行 → 整理后 ' + lines.length + ' 行。';
+}
+function copyOut(){
+  const o=document.getElementById('out');
+  if(!o.value) clean();
+  o.select(); document.execCommand('copy');
+  document.getElementById('stats').textContent='已复制到剪贴板。';
+}
+</script></main></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 1,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 2,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
+        elif self.path.rstrip("/") == "/tools/text":
+            body = TEXT_TOOL.replace("__STYLE__", STYLE).encode()
+            ctype = "text/html; charset=utf-8"
         elif self.path.rstrip("/") == "/tools/csv":
             body = CSV_TOOL.replace("__STYLE__", STYLE).encode()
             ctype = "text/html; charset=utf-8"
