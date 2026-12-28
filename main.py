@@ -38,6 +38,9 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>aibuild · AI 工作流实验站</title><style>__STYLE__</style></head>
 <body><main><h1>aibuild</h1><p class="sub">AI 工作流实验站 · 第一台免费服务器上的第一个应用</p>
 <div class="card"><p class="tag">今天只做一个实验</p><p style="font-size:19px;margin-top:10px">__EXP__</p></div>
+<div class="card"><p class="tag">长期项目 · 生态监控</p>
+<p style="font-size:19px;margin-top:10px"><a href="/mcp">MCP 生态哨兵</a></p>
+<p style="color:#9aa7bd;margin-top:8px">服务器每天盯官方 MCP 注册表：新发布了什么、生态涨多快，历史自己攒。</p></div>
 <div class="card"><p class="tag">AI 工具 · 主打</p>
 <p style="font-size:19px;margin-top:10px"><a href="/ai">纪要变待办 · 报表解读</a></p>
 <p style="color:#9aa7bd;margin-top:8px">粘贴会议纪要，AI 提取待办（谁、做什么、什么时候）；粘贴报表数据，AI 解读趋势和异常。由免费大模型驱动。</p></div>
@@ -265,13 +268,89 @@ def call_ai(mode, text):
     return {"ok": False, "error": "免费模型暂时不可用：" + last}
 
 
+
+# ---------- MCP 生态哨兵 ----------
+MCP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp.json")
+
+def load_mcp():
+    try:
+        with open(MCP_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"seen": {}, "daily_new": {}, "last_run": None, "runs": 0}
+
+def collect_mcp():
+    db = load_mcp()
+    today = time.strftime("%Y-%m-%d")
+    added = 0
+    try:
+        req = urllib.request.Request(
+            "https://registry.modelcontextprotocol.io/v0/servers?limit=100",
+            headers={"User-Agent": "aibuild-mcp-sentinel/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+        for item in data.get("servers", []):
+            srv = item.get("server", {})
+            name = srv.get("name", "")
+            if not name or name in db["seen"]:
+                continue
+            meta = item.get("_meta", {}).get("io.modelcontextprotocol.registry/official", {})
+            db["seen"][name] = {"title": srv.get("title") or name,
+                "desc": (srv.get("description") or "")[:160],
+                "published": meta.get("publishedAt", "")[:10],
+                "first_seen": today,
+                "remote": bool(srv.get("remotes"))}
+            added += 1
+    except Exception as e:
+        print("mcp collect failed:", e, flush=True)
+    db["daily_new"][today] = db["daily_new"].get(today, 0) + added
+    db["last_run"] = time.strftime("%Y-%m-%d %H:%M")
+    db["runs"] = db.get("runs", 0) + 1
+    tmp = MCP_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False)
+    os.replace(tmp, MCP_FILE)
+    print(f"mcp collected: +{added}, total seen {len(db['seen'])}", flush=True)
+
+def mcp_loop():
+    while True:
+        try:
+            collect_mcp()
+        except Exception as e:
+            print("mcp error:", e, flush=True)
+        time.sleep(6 * 3600)
+
+def mcp_page():
+    db = load_mcp()
+    seen = db["seen"]
+    remote_n = sum(1 for v in seen.values() if v.get("remote"))
+    days = "".join(f"<p>{d} · 新发现 {db['daily_new'][d]} 个</p>"
+                   for d in sorted(db["daily_new"])[-14:]) or "<p>暂无</p>"
+    recent = "".join(
+        f'<p><b>{v["title"]}</b> · {v["desc"]}</p>'
+        for k, v in list(seen.items())[-15:][::-1]) or "<p>暂无</p>"
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCP 生态哨兵 · aibuild</title><style>{STYLE}</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>MCP 生态哨兵</h1>
+<p class="sub">服务器每 6 小时盯官方 MCP 注册表，记录新发布的 MCP server，历史自己积累。官方只给现在，这里留得下过去。</p>
+<div class="card"><p class="tag">总览</p>
+<p style="font-size:19px;margin-top:10px">已记录 {len(seen)} 个 MCP server</p>
+<p style="color:#9aa7bd;margin-top:8px">其中远程可直连 {remote_n} 个 · 采集 {db.get('runs',0)} 次 · 最近采集 {db.get('last_run') or '暂无'}</p></div>
+<div class="card"><p class="tag">每日新发现</p><div style="margin-top:10px;line-height:1.9">{days}</div></div>
+<div class="card"><p class="tag">最近记录</p><div style="margin-top:10px;line-height:1.9">{recent}</div></div>
+</main></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 7,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 8,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
+        elif self.path.rstrip("/") == "/mcp":
+            body = mcp_page().encode()
+            ctype = "text/html; charset=utf-8"
         elif self.path.rstrip("/") == "/ai":
             body = AI_PAGE.replace("__STYLE__", STYLE).encode()
             ctype = "text/html; charset=utf-8"
@@ -315,5 +394,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ.get("SERVER_PORT") or os.environ.get("PORT") or 9476)
+    threading.Thread(target=mcp_loop, daemon=True).start()
     print(f"aibuild listening on 0.0.0.0:{port}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
