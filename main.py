@@ -279,6 +279,20 @@ def load_mcp():
     except Exception:
         return {"seen": {}, "daily_new": {}, "last_run": None, "runs": 0}
 
+
+def translate_zh(text):
+    if not text:
+        return text
+    try:
+        q = urllib.parse.quote(text[:400])
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={q}"
+        req = urllib.request.Request(url, headers={"User-Agent": "aibuild/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read())
+        return "".join(seg[0] for seg in data[0] if seg and seg[0]) or text
+    except Exception:
+        return text
+
 def collect_mcp():
     db = load_mcp()
     today = time.strftime("%Y-%m-%d")
@@ -296,13 +310,19 @@ def collect_mcp():
                 continue
             meta = item.get("_meta", {}).get("io.modelcontextprotocol.registry/official", {})
             db["seen"][name] = {"title": srv.get("title") or name,
-                "desc": (srv.get("description") or "")[:160],
+                "desc": translate_zh((srv.get("description") or "")[:160]),
                 "published": meta.get("publishedAt", "")[:10],
                 "first_seen": today,
                 "remote": bool(srv.get("remotes"))}
             added += 1
     except Exception as e:
         print("mcp collect failed:", e, flush=True)
+    fixed = 0
+    for v in db["seen"].values():
+        d = v.get("desc", "")
+        if d and fixed < 60 and sum(1 for c in d if "\u4e00" <= c <= "\u9fff") < 3:
+            v["desc"] = translate_zh(d)
+            fixed += 1
     db["daily_new"][today] = db["daily_new"].get(today, 0) + added
     db["last_run"] = time.strftime("%Y-%m-%d %H:%M")
     db["runs"] = db.get("runs", 0) + 1
@@ -345,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 8,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 9,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
         elif self.path.rstrip("/") == "/mcp":
