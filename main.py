@@ -3,7 +3,7 @@ Wispbyte 免费服务器（512MB / 1GB，Python 3.14），GitHub 推送自动部
 端口读取 SERVER_PORT / PORT 环境变量，默认 9476。
 工具页的清洗在浏览器本地完成，数据不上传服务器。
 """
-import json, os, time
+import json, os, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 START = time.time()
@@ -37,6 +37,9 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>aibuild · AI 工作流实验站</title><style>__STYLE__</style></head>
 <body><main><h1>aibuild</h1><p class="sub">AI 工作流实验站 · 第一台免费服务器上的第一个应用</p>
 <div class="card"><p class="tag">今天只做一个实验</p><p style="font-size:19px;margin-top:10px">__EXP__</p></div>
+<div class="card"><p class="tag">AI 工具 · 主打</p>
+<p style="font-size:19px;margin-top:10px"><a href="/ai">纪要变待办 · 报表解读</a></p>
+<p style="color:#9aa7bd;margin-top:8px">粘贴会议纪要，AI 提取待办（谁、做什么、什么时候）；粘贴报表数据，AI 解读趋势和异常。由免费大模型驱动。</p></div>
 <div class="card"><p class="tag">实验 001 · 已上线</p>
 <p style="font-size:19px;margin-top:10px"><a href="/tools/csv">表格清洗小工具</a></p>
 <p style="color:#9aa7bd;margin-top:8px">粘贴表格，去空格、去空行、去重复行，导出干净 CSV。数据只在你浏览器里处理，不上传。</p></div>
@@ -197,13 +200,79 @@ function download(){
 }
 </script></main></body></html>"""
 
+
+AI_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 工具 · aibuild</title><style>__STYLE__</style></head>
+<body><main><p><a href="/">← aibuild</a></p><h1>AI 工具</h1>
+<p class="sub">选模式，粘贴内容，AI 处理。内容会发送给免费大模型处理，不要粘贴账号、密码等敏感信息。</p>
+<label><input type="radio" name="mode" value="todo" checked> 纪要变待办</label>
+<label><input type="radio" name="mode" value="report"> 报表解读</label>
+<textarea id="in" rows="12" placeholder="粘贴会议纪要，或报表数据（带表头）"></textarea>
+<button id="btn" onclick="run()">开始处理</button>
+<p class="stats" id="stats"></p>
+<textarea id="out" rows="16" readonly placeholder="结果会出现在这里"></textarea>
+<script>
+async function run(){
+  const text=document.getElementById('in').value.trim();
+  if(!text){alert('先粘贴内容');return;}
+  const mode=document.querySelector('input[name=mode]:checked').value;
+  const btn=document.getElementById('btn'), st=document.getElementById('stats');
+  btn.disabled=true; st.textContent='AI 处理中，免费模型可能要等十几秒…';
+  try{
+    const r=await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({mode,text:text.slice(0,8000)})});
+    const d=await r.json();
+    if(d.ok){document.getElementById('out').value=d.result;st.textContent='完成（模型 '+d.model+'）';}
+    else{st.textContent='失败：'+d.error;}
+  }catch(e){st.textContent='失败：网络错误 '+e;}
+  btn.disabled=false;
+}
+</script></main></body></html>"""
+
+PROMPTS = {
+    "todo": "你是会议纪要整理助手。把下面的纪要整理成待办清单：每条写清【谁】【做什么】【截止时间，没写就标未定】，按截止时间排序；最后单列一节「需要确认的模糊点」。只输出清单，不要客套话。\n\n纪要：\n",
+    "report": "你是数据分析助手。解读下面的报表数据：先用三句话说清整体情况，再列出明显趋势、异常值和可能原因，最后给三条下一步建议。数字要引用原文，不要编造。\n\n数据：\n",
+}
+MODELS = ["deepseek/deepseek-chat-v3-0324:free", "google/gemini-2.0-flash-exp:free",
+          "meta-llama/llama-3.3-70b-instruct:free"]
+
+def call_ai(mode, text):
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        return {"ok": False, "error": "服务器还没配置模型密钥，请联系管理员在面板环境变量里设置 OPENROUTER_API_KEY"}
+    prompt = PROMPTS.get(mode, PROMPTS["todo"]) + text
+    last = ""
+    for model in MODELS:
+        try:
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=json.dumps({"model": model,
+                                 "messages": [{"role": "user", "content": prompt}]}).encode(),
+                headers={"Authorization": "Bearer " + key,
+                         "Content-Type": "application/json",
+                         "HTTP-Referer": "https://aibuild.wispbyte.app",
+                         "X-Title": "aibuild"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                d = json.loads(resp.read())
+            result = d["choices"][0]["message"]["content"].strip()
+            if result:
+                return {"ok": True, "result": result, "model": model}
+            last = "模型返回为空"
+        except Exception as e:
+            last = str(e)[:200]
+    return {"ok": False, "error": "免费模型暂时不可用：" + last}
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 3,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 4,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
+        elif self.path.rstrip("/") == "/ai":
+            body = AI_PAGE.replace("__STYLE__", STYLE).encode()
+            ctype = "text/html; charset=utf-8"
         elif self.path.rstrip("/") == "/tools/sum":
             body = SUM_TOOL.replace("__STYLE__", STYLE).encode()
             ctype = "text/html; charset=utf-8"
@@ -221,6 +290,21 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        if self.path.rstrip("/") != "/api/ai":
+            self.send_response(404); self.end_headers(); return
+        try:
+            n = min(int(self.headers.get("Content-Length", 0)), 20000)
+            data = json.loads(self.rfile.read(n) or b"{}")
+            out = call_ai(data.get("mode", "todo"), str(data.get("text", ""))[:8000])
+        except Exception as e:
+            out = {"ok": False, "error": str(e)[:200]}
+        body = json.dumps(out, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
