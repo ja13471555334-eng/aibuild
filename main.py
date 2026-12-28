@@ -40,7 +40,7 @@ HOME = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <div class="card"><p class="tag">今天只做一个实验</p><p style="font-size:19px;margin-top:10px">__EXP__</p></div>
 <div class="card"><p class="tag">长期项目 · 数据积累中</p>
 <p style="font-size:19px;margin-top:10px"><a href="/jobs">AI 岗位行情库</a></p>
-<p style="color:#9aa7bd;margin-top:8px">服务器每天自动采集 AI 相关岗位，攒趋势、技能词频和薪资分布，为换工作做真数据参考。数据来源 Remote OK、Arbeitnow 公开接口。</p></div>
+<p style="color:#9aa7bd;margin-top:8px">服务器每天自动采集 AI 相关岗位，攒趋势、技能词频和薪资分布，为换工作做真数据参考。数据来源 V2EX 酷工作公开接口。</p></div>
 <div class="card"><p class="tag">AI 工具 · 主打</p>
 <p style="font-size:19px;margin-top:10px"><a href="/ai">纪要变待办 · 报表解读</a></p>
 <p style="color:#9aa7bd;margin-top:8px">粘贴会议纪要，AI 提取待办（谁、做什么、什么时候）；粘贴报表数据，AI 解读趋势和异常。由免费大模型驱动。</p></div>
@@ -274,7 +274,8 @@ AI_WORDS = ["ai", "machine learning", "llm", "data scientist", "data analyst",
             "prompt", "agent", "nlp", "deep learning", "ml engineer", "genai"]
 SKILLS = ["python", "sql", "llm", "rag", "agent", "prompt", "pytorch", "tensorflow",
           "langchain", "openai", "excel", "tableau", "power bi", "spark", "docker",
-          "kubernetes", "aws", "azure", "gcp", "api", "automation", "nlp", "computer vision"]
+          "kubernetes", "aws", "azure", "gcp", "api", "automation", "nlp", "computer vision",
+          "大模型", "算法", "数据分析", "智能体", "aigc", "提示词", "机器学习"]
 
 def load_jobs():
     try:
@@ -298,39 +299,31 @@ def is_ai(text):
     t = " " + text.lower() + " "
     return any(w in t for w in AI_WORDS)
 
+CN_AI_WORDS = ["ai", "人工智能", "大模型", "算法", "机器学习", "深度学习", "nlp",
+               "数据分析", "数据科学", "智能体", "agent", "llm", "aigc", "提示词"]
+
 def collect_jobs():
     db = load_jobs()
+    # 只保留中国来源，旧的海外岗位清掉
+    db["jobs"] = {k: v for k, v in db["jobs"].items() if k.startswith("v2ex-")}
     added = 0
     try:
-        for j in fetch_json("https://remoteok.com/api")[1:]:
-            title = j.get("position", "")
-            tags = " ".join(j.get("tags") or [])
-            if not is_ai(title + " " + tags):
+        topics = fetch_json("https://www.v2ex.com/api/topics/show.json?node_name=jobs")
+        for t in topics:
+            title = t.get("title", "")
+            content = (t.get("content") or "")[:500]
+            text = (title + " " + content).lower()
+            if not any(w in text for w in CN_AI_WORDS):
                 continue
-            key = "remoteok-" + str(j.get("id"))
+            key = "v2ex-" + str(t.get("id"))
             if key not in db["jobs"]:
-                db["jobs"][key] = {"title": title, "company": j.get("company", ""),
-                    "tags": j.get("tags") or [], "salary_min": j.get("salary_min") or 0,
-                    "salary_max": j.get("salary_max") or 0, "url": j.get("url", ""),
-                    "source": "Remote OK", "first_seen": time.strftime("%Y-%m-%d")}
-                added += 1
-    except Exception as e:
-        print("remoteok collect failed:", e, flush=True)
-    try:
-        for j in fetch_json("https://www.arbeitnow.com/api/job-board-api").get("data", []):
-            title = j.get("title", "")
-            tags = " ".join(j.get("tags") or [])
-            if not is_ai(title + " " + tags):
-                continue
-            key = "arbeitnow-" + str(j.get("slug"))
-            if key not in db["jobs"]:
-                db["jobs"][key] = {"title": title, "company": j.get("company_name", ""),
-                    "tags": j.get("tags") or [], "salary_min": 0, "salary_max": 0,
-                    "url": j.get("url", ""), "source": "Arbeitnow",
+                db["jobs"][key] = {"title": title, "company": "",
+                    "tags": [], "salary_min": 0, "salary_max": 0,
+                    "url": t.get("url", ""), "source": "V2EX 酷工作",
                     "first_seen": time.strftime("%Y-%m-%d")}
                 added += 1
     except Exception as e:
-        print("arbeitnow collect failed:", e, flush=True)
+        print("v2ex collect failed:", e, flush=True)
     db["last_run"] = time.strftime("%Y-%m-%d %H:%M")
     db["runs"] = db.get("runs", 0) + 1
     save_jobs(db)
@@ -366,7 +359,7 @@ def jobs_page():
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI 岗位行情库 · aibuild</title><style>{STYLE}</style></head>
 <body><main><p><a href="/">← aibuild</a></p><h1>AI 岗位行情库</h1>
-<p class="sub">服务器每 6 小时自动采集一次 AI 相关岗位，数据越攒越有参考价值。来源：<a href="https://remoteok.com">Remote OK</a>、Arbeitnow 公开接口。</p>
+<p class="sub">服务器每 6 小时自动采集一次 AI 相关岗位，数据越攒越有参考价值。来源：<a href="https://www.v2ex.com/go/jobs">V2EX 酷工作</a>公开接口，只收中国 AI 相关岗位。</p>
 <div class="card"><p class="tag">总览</p>
 <p style="font-size:19px;margin-top:10px">已积累 {len(jobs)} 个 AI 岗位</p>
 <p style="color:#9aa7bd;margin-top:8px">采集 {db.get('runs',0)} 次 · 最近采集 {db.get('last_run') or '暂无'} · 有薪资岗位的平均上限 {avg_sal}/年</p></div>
@@ -379,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         up = int(time.time() - START)
         if self.path == "/health":
-            body = json.dumps({"ok": True, "app": "aibuild", "version": 5,
+            body = json.dumps({"ok": True, "app": "aibuild", "version": 6,
                                "uptime_seconds": up}).encode()
             ctype = "application/json"
         elif self.path.rstrip("/") == "/jobs":
